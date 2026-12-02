@@ -1,0 +1,28 @@
+# 作業系統 / 編輯器
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 環境變數與密鑰（.env.example 要保留）
+.env
+.env.*
+!.env.example
+
+# 資料庫與執行期資料
+**/data/*.db
+**/data/*.db-*
+**/data/store.json
+**/data/app-secrets.json
+
+# 部署工具暫存
+.vercel/
+
+# 本機備份壓縮檔
+archive/*.zip

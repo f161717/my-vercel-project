@@ -1,0 +1,4 @@
+[submodule "projects/math-logic-survey-online"]
+	path = projects/math-logic-survey-online
+	url = https://github.com/f161717/math-logic-survey.git
+	branch = master
