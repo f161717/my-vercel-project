@@ -1,0 +1,1304 @@
+'use strict';
+
+/* =========================================================
+   常數與預設資料
+   ========================================================= */
+const STORAGE_KEY = 'grade-entry-system-v1';
+const GRADES = [1, 3, 5];
+const CLASS_COUNT = { 1: 4, 3: 5, 5: 5 };
+const MAX_STUDENTS = 30;
+const DEFAULT_STUDENT_COUNT = 30;
+const CN = ['', '一', '二', '三', '四', '五'];
+const CLASS_ROSTER = window.CLASS_ROSTER || {};
+
+function defaultRules() {
+  return {
+    violationClean: 100,  // 違規 0 次（或加分表現）的分數
+    violationWorst: 60,   // 全班違規最多次的分數
+    cap: 100,             // 總分上限（含加分）
+    passing: 60           // 及格分數
+  };
+}
+
+function makeScheme35(g) {
+  return [
+    { id: `g${g}-participation`, section: '課堂參與', name: '課堂參與', weight: 30, type: 'score' },
+    { id: `g${g}-supplies`, section: '學習態度', name: '攜帶學用品', weight: 10, type: 'score' },
+    { id: `g${g}-intel`, section: '智能學習成果', name: '智能學習成果', weight: 30, type: 'score' },
+    { id: `g${g}-exam1`, section: '實作表現', name: '考試一', weight: 15, type: 'score' },
+    { id: `g${g}-exam2`, section: '實作表現', name: '考試二', weight: 15, type: 'score' },
+    { id: `g${g}-bonus`, section: '實作表現', name: '加分', weight: 0, type: 'bonus' }
+  ];
+}
+
+function defaultSchemes() {
+  return {
+    1: [
+      { id: 'g1-a', section: '', name: '成績一', weight: 40, type: 'score' },
+      { id: 'g1-b', section: '', name: '成績二', weight: 30, type: 'score' },
+      { id: 'g1-c', section: '', name: '成績三', weight: 30, type: 'score' }
+    ],
+    3: makeScheme35(3),
+    5: makeScheme35(5)
+  };
+}
+
+function rosterStudents(classId) {
+  const roster = CLASS_ROSTER[classId];
+  if (Array.isArray(roster) && roster.length) {
+    return roster.map((row) => ({
+      id: `s-${classId}-${row.seat}`,
+      seat: Number(row.seat),
+      name: String(row.name || ''),
+      scores: {}
+    }));
+  }
+  return Array.from({ length: DEFAULT_STUDENT_COUNT }, (_, i) => ({
+    id: `s-${classId}-${i + 1}`,
+    seat: i + 1,
+    name: '',
+    scores: {}
+  }));
+}
+
+function createDefaultState() {
+  const classes = {};
+  for (const g of GRADES) {
+    for (let c = 1; c <= CLASS_COUNT[g]; c++) {
+      const id = `${g}-${c}`;
+      classes[id] = {
+        grade: g,
+        name: `${CN[g]}年${CN[c]}班`,
+        students: rosterStudents(id)
+      };
+    }
+  }
+  return {
+    version: 1,
+    rules: defaultRules(),
+    schemes: defaultSchemes(),
+    classes
+  };
+}
+
+function normalizeState(input) {
+  const def = createDefaultState();
+  if (!input || typeof input !== 'object') return def;
+
+  const s = input;
+  s.version = 1;
+  s.rules = Object.assign({}, def.rules, s.rules || {});
+
+  if (!s.schemes || typeof s.schemes !== 'object') s.schemes = def.schemes;
+  for (const g of GRADES) {
+    if (!Array.isArray(s.schemes[g]) || s.schemes[g].length === 0) {
+      s.schemes[g] = def.schemes[g];
+    }
+    s.schemes[g] = s.schemes[g].map((it) => ({
+      id: String(it.id || `item-${Math.random().toString(36).slice(2, 8)}`),
+      section: String(it.section || ''),
+      name: String(it.name || '未命名'),
+      weight: Number(it.weight) || 0,
+      type: ['score', 'violation', 'bonus'].includes(it.type) ? it.type : 'score'
+    }));
+  }
+
+  if (!s.classes || typeof s.classes !== 'object') s.classes = {};
+  for (const id in def.classes) {
+    if (!s.classes[id]) {
+      s.classes[id] = def.classes[id];
+    } else {
+      const cls = s.classes[id];
+      cls.grade = def.classes[id].grade;
+      if (!cls.name) cls.name = def.classes[id].name;
+      if (!Array.isArray(cls.students)) cls.students = [];
+      cls.students = cls.students.map((st, i) => ({
+        id: String(st.id || `s-${id}-${i + 1}`),
+        seat: Number(st.seat) || i + 1,
+        name: String(st.name || ''),
+        scores: (st.scores && typeof st.scores === 'object') ? st.scores : {}
+      }));
+    }
+  }
+  migrateParticipation(s);
+  return s;
+}
+
+/**
+ * 舊版三／五年級的課堂參與拆成「專注度、發言、團隊互動」三欄，
+ * 新版合併成單一「課堂參與 30%」欄位。這裡把舊資料平均後搬到新欄位。
+ */
+function migrateParticipation(s) {
+  for (const g of [3, 5]) {
+    const items = s.schemes[g] || [];
+    const oldIds = [`g${g}-focus`, `g${g}-speak`, `g${g}-team`];
+    const found = oldIds.filter((id) => items.some((it) => it.id === id));
+    if (found.length !== 3) continue;
+
+    const newId = `g${g}-participation`;
+    const firstIndex = items.findIndex((it) => it.id === oldIds[0]);
+    items.splice(firstIndex, 3, {
+      id: newId,
+      section: '課堂參與',
+      name: '課堂參與',
+      weight: 30,
+      type: 'score'
+    });
+
+    for (const cls of Object.values(s.classes)) {
+      if (Number(cls.grade) !== g) continue;
+      for (const st of cls.students) {
+        if (!st.scores) continue;
+        const values = oldIds
+          .map((id) => parseFloat(st.scores[id]))
+          .filter((n) => Number.isFinite(n));
+        if (values.length) {
+          const avg = values.reduce((a, b) => a + b, 0) / values.length;
+          st.scores[newId] = String(Math.round(avg * 100) / 100);
+        }
+        for (const id of oldIds) delete st.scores[id];
+      }
+    }
+  }
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createDefaultState();
+    return normalizeState(JSON.parse(raw));
+  } catch (err) {
+    console.warn('讀取本機資料失敗，改用預設值。', err);
+    return createDefaultState();
+  }
+}
+
+let state = loadState();
+let ui = { grade: 1, classId: '1-1' };
+
+/**
+ * 若某班完全沒有姓名與成績，自動套用 roster.js 的名單。
+ * 已有資料的班級不會被覆蓋。
+ */
+function applyRosterIfBlank() {
+  for (const classId in state.classes) {
+    const roster = CLASS_ROSTER[classId];
+    if (!Array.isArray(roster) || roster.length === 0) continue;
+    const cls = state.classes[classId];
+    const untouched = cls.students.every((st) =>
+      !String(st.name || '').trim() && Object.keys(st.scores || {}).length === 0
+    );
+    if (untouched) {
+      cls.students = roster.map((row) => ({
+        id: `s-${classId}-${row.seat}`,
+        seat: Number(row.seat),
+        name: String(row.name || ''),
+        scores: {}
+      }));
+    }
+  }
+}
+
+/* =========================================================
+   小工具
+   ========================================================= */
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function uid() {
+  return 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+}
+
+function clamp(n, min, max) {
+  return Math.min(max, Math.max(min, n));
+}
+
+function average(nums) {
+  if (!nums.length) return null;
+  return nums.reduce((a, b) => a + b, 0) / nums.length;
+}
+
+function median(nums) {
+  if (!nums.length) return null;
+  const arr = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(arr.length / 2);
+  return arr.length % 2 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+function fmt(n, digits = 2) {
+  return n === null || n === undefined || Number.isNaN(n) ? '—' : n.toFixed(digits);
+}
+
+function esc(value) {
+  return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
+}
+
+function today() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function classIdsForGrade(grade) {
+  return Object.keys(state.classes)
+    .filter((id) => state.classes[id].grade === Number(grade))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+function getItems() {
+  return state.schemes[ui.grade] || [];
+}
+
+function getClass() {
+  return state.classes[ui.classId];
+}
+
+function getStudents() {
+  const cls = getClass();
+  return cls ? cls.students : [];
+}
+
+function groupSections(items) {
+  const sections = [];
+  for (const item of items) {
+    const name = item.section || '';
+    let last = sections[sections.length - 1];
+    if (!last || last.name !== name) {
+      last = { name, items: [] };
+      sections.push(last);
+    }
+    last.items.push(item);
+  }
+  return sections;
+}
+
+/* =========================================================
+   輸入解析與計分
+   ========================================================= */
+function parseRaw(raw) {
+  const s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!s) return { empty: true, sign: 0, num: null, invalid: false };
+  const m = s.match(/^([+-])?\s*(\d+(?:\.\d+)?)$/);
+  if (!m) return { empty: false, sign: 0, num: null, invalid: true };
+  return {
+    empty: false,
+    sign: m[1] === '-' ? -1 : m[1] === '+' ? 1 : 0,
+    num: parseFloat(m[2]),
+    invalid: false
+  };
+}
+
+/**
+ * 單欄分數：
+ * - score：0–100；輸入 +n 視為加分表現，以滿分計。
+ * - violation：空白或 0 次 = clean；最多次 = worst；中間線性換算；+n 視為表現良好，以 clean 計。
+ * - bonus：回傳原始加分點數，直接加至總分。
+ */
+function itemScore(item, parsed, ctx) {
+  const rules = state.rules;
+  if (item.type === 'bonus') {
+    if (parsed.empty || parsed.invalid) return null;
+    if (parsed.sign === -1) return 0;
+    return parsed.num;
+  }
+  if (item.type === 'violation') {
+    if (parsed.empty) return rules.violationClean;
+    if (parsed.invalid) return null;
+    if (parsed.sign === 1) return rules.violationClean;
+    const max = ctx.max[item.id] || 0;
+    if (max <= 0) return rules.violationClean;
+    const ratio = Math.min(parsed.num, max) / max;
+    return rules.violationClean - ratio * (rules.violationClean - rules.violationWorst);
+  }
+  if (parsed.empty || parsed.invalid) return null;
+  if (parsed.sign === 1) return 100;
+  return clamp(parsed.num, 0, 100);
+}
+
+function buildCtx(students, items) {
+  const max = {};
+  for (const item of items.filter((it) => it.type === 'violation')) {
+    let m = 0;
+    for (const st of students) {
+      const p = parseRaw(st.scores[item.id]);
+      if (!p.empty && !p.invalid && p.sign !== 1) m = Math.max(m, p.num);
+    }
+    max[item.id] = m;
+  }
+  return { max };
+}
+
+function computeRows(students, items) {
+  const ctx = buildCtx(students, items);
+  const weightSum = items
+    .filter((it) => it.type !== 'bonus')
+    .reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
+
+  return students.map((st, index) => {
+    const scores = {};
+    let weighted = 0;
+    let bonus = 0;
+    let violations = 0;
+    let hasData = false;
+    let missing = false;
+
+    for (const item of items) {
+      const parsed = parseRaw(st.scores[item.id]);
+      if (!parsed.empty) hasData = true;
+
+      if (item.type === 'bonus') {
+        const b = (parsed.empty || parsed.invalid || parsed.sign === -1) ? 0 : (parsed.num || 0);
+        bonus += b;
+        scores[item.id] = parsed.empty ? null : b;
+        continue;
+      }
+
+      const score = itemScore(item, parsed, ctx);
+      scores[item.id] = score;
+      if (score !== null) weighted += score * (Number(item.weight) || 0);
+
+      if (item.type === 'score') {
+        if (parsed.empty || parsed.invalid || score === null) missing = true;
+      } else if (item.type === 'violation') {
+        if (parsed.invalid) missing = true;
+        if (!parsed.empty && parsed.sign !== 1) violations += parsed.num;
+      }
+    }
+
+    let total = null;
+    if (hasData) {
+      total = weightSum > 0 ? weighted / weightSum : 0;
+      total = clamp(total + bonus, 0, Number(state.rules.cap) || 100);
+    }
+
+    return {
+      student: st,
+      seat: Number(st.seat) || index + 1,
+      scores,
+      total,
+      hasData,
+      missing,
+      violations,
+      bonus
+    };
+  });
+}
+
+/* =========================================================
+   儲存與提示
+   ========================================================= */
+let saveTimer = null;
+let lastSavedAt = null;
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    lastSavedAt = new Date();
+    renderSaveStatus();
+  } catch (err) {
+    toast('儲存失敗，瀏覽器空間可能已滿');
+    console.error(err);
+  }
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveState, 300);
+}
+
+function renderSaveStatus() {
+  const el = $('#saveStatus');
+  if (!el) return;
+  if (!lastSavedAt) {
+    el.textContent = '資料自動儲存在本機';
+    return;
+  }
+  const p = (n) => String(n).padStart(2, '0');
+  el.textContent = `已儲存 ${p(lastSavedAt.getHours())}:${p(lastSavedAt.getMinutes())}`;
+}
+
+let toastTimer = null;
+function toast(message) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* =========================================================
+   畫面渲染
+   ========================================================= */
+function renderGradeTabs() {
+  $('#gradeTabs').innerHTML = GRADES.map((g) => `
+    <button class="grade-tab${g === ui.grade ? ' active' : ''}" data-grade="${g}"
+      role="tab" aria-selected="${g === ui.grade}" type="button">${CN[g]}年級</button>
+  `).join('');
+}
+
+function renderClassTabs() {
+  const ids = classIdsForGrade(ui.grade);
+  $('#classTabs').innerHTML = ids.map((id) => {
+    const cls = state.classes[id];
+    return `<button class="class-tab${id === ui.classId ? ' active' : ''}" data-class="${id}"
+      role="tab" aria-selected="${id === ui.classId}" type="button">${esc(cls.name)}
+      <span class="muted" style="font-weight:500">${cls.students.length}人</span></button>`;
+  }).join('');
+}
+
+function itemHead(item) {
+  const badge = item.type === 'bonus' ? '加分' : `${item.weight}%`;
+  return `<th class="item-head ${item.type}">${esc(item.name)}<span class="item-weight">${badge}</span></th>`;
+}
+
+function renderTable() {
+  const items = getItems();
+  const students = getStudents();
+  const sections = groupSections(items);
+  const hasSections = sections.length > 1 || !!sections[0]?.name;
+  const table = $('#gradeTable');
+
+  let html = '<thead>';
+  if (hasSections) {
+    html += '<tr><th rowspan="2" class="col-seat">座號</th><th rowspan="2" class="col-name">姓名</th>';
+    for (const sec of sections) {
+      const weight = sec.items.reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
+      html += `<th colspan="${sec.items.length}" class="section-head">${esc(sec.name)}
+        <span class="section-weight">${weight}%</span></th>`;
+    }
+    html += '<th rowspan="2" class="col-total">總分</th><th rowspan="2" class="col-del"></th></tr><tr>';
+    for (const sec of sections) {
+      for (const item of sec.items) html += itemHead(item);
+    }
+    html += '</tr>';
+  } else {
+    html += '<tr><th class="col-seat">座號</th><th class="col-name">姓名</th>';
+    for (const item of items) html += itemHead(item);
+    html += '<th class="col-total">總分</th><th class="col-del"></th></tr>';
+  }
+  html += '</thead><tbody>';
+
+  if (students.length === 0) {
+    html += `<tr><td colspan="${items.length + 4}" class="empty-row">尚無學生，請按「＋ 新增學生」。</td></tr>`;
+  }
+
+  students.forEach((st, index) => {
+    html += `<tr data-sid="${esc(st.id)}">`;
+    html += `<td class="seat">${esc(st.seat || index + 1)}</td>`;
+    html += `<td class="name-cell"><input class="name-input" data-sid="${esc(st.id)}"
+      value="${esc(st.name)}" placeholder="姓名" aria-label="座號 ${esc(st.seat || index + 1)} 姓名"></td>`;
+    for (const item of items) {
+      const raw = st.scores[item.id] ?? '';
+      html += `<td class="cell ${item.type}">
+        <div class="cell-inner">
+          <input class="score-input" data-sid="${esc(st.id)}" data-item="${esc(item.id)}"
+            value="${esc(raw)}" inputmode="decimal" placeholder="${item.type === 'bonus' ? '+5' : '—'}"
+            aria-label="${esc(item.name)}">
+          <span class="calc-hint"></span>
+        </div>
+      </td>`;
+    }
+    html += '<td class="total-cell"><span class="total">—</span><span class="flags"></span></td>';
+    html += `<td class="del-cell"><button class="row-del" data-sid="${esc(st.id)}"
+      title="刪除學生" aria-label="刪除學生" type="button">✕</button></td>`;
+    html += '</tr>';
+  });
+
+  html += '</tbody><tfoot><tr>';
+  html += '<td class="seat">平均</td><td class="name-cell">全班</td>';
+  for (const item of items) html += `<td class="avg-cell" data-item="${esc(item.id)}">—</td>`;
+  html += '<td class="total-cell"><span id="avgTotal">—</span></td><td></td>';
+  html += '</tr></tfoot>';
+
+  table.innerHTML = html;
+  refreshComputed();
+}
+
+function renderLiveSummary(rows) {
+  const withData = rows.filter((r) => r.hasData);
+  const totals = withData.map((r) => r.total);
+  const passing = Number(state.rules.passing) || 60;
+  const passCount = withData.filter((r) => r.total >= passing).length;
+  const incomplete = withData.filter((r) => r.missing).length;
+  const violations = withData.reduce((sum, r) => sum + r.violations, 0);
+
+  const cards = [
+    { label: '已輸入', value: `${withData.length}<small> / ${rows.length} 人</small>` },
+    { label: '班平均', value: fmt(average(totals), 2) },
+    { label: '最高分', value: totals.length ? fmt(Math.max(...totals), 1) : '—' },
+    { label: '最低分', value: totals.length ? fmt(Math.min(...totals), 1) : '—' },
+    { label: '及格率', value: withData.length ? `${Math.round(passCount / withData.length * 100)}%` : '—' },
+    { label: '違規合計', value: `${violations}<small> 次</small>` },
+    { label: '未完成', value: `${incomplete}<small> 人</small>` }
+  ];
+  $('#liveSummary').innerHTML = cards.map((c, i) => `
+    <div class="summary-card${i === 1 ? ' accent' : ''}">
+      <div class="label">${c.label}</div>
+      <div class="value">${c.value}</div>
+    </div>
+  `).join('');
+}
+
+function refreshComputed() {
+  const items = getItems();
+  const students = getStudents();
+  if (!students.length) {
+    renderLiveSummary([]);
+    return;
+  }
+  const ctx = buildCtx(students, items);
+  const rows = computeRows(students, items);
+  const byId = new Map(rows.map((r) => [r.student.id, r]));
+  const tbody = $('#gradeTable tbody');
+
+  for (const st of students) {
+    const row = byId.get(st.id);
+    const tr = tbody.querySelector(`tr[data-sid="${st.id}"]`);
+    if (!tr || !row) continue;
+
+    const totalEl = tr.querySelector('.total');
+    const flagsEl = tr.querySelector('.flags');
+    totalEl.textContent = row.hasData ? fmt(row.total, 2) : '—';
+    flagsEl.innerHTML = row.hasData && row.missing ? '<span class="flag">未完成</span>' : '';
+    tr.classList.toggle('fail', row.hasData && row.total < (Number(state.rules.passing) || 60));
+
+    for (const item of items) {
+      const input = tr.querySelector(`input[data-item="${item.id}"]`);
+      if (!input) continue;
+      const parsed = parseRaw(st.scores[item.id]);
+      const hint = input.parentElement.querySelector('.calc-hint');
+      input.classList.toggle('invalid', parsed.invalid);
+
+      let text = '';
+      let invalid = false;
+      if (parsed.invalid) {
+        text = '格式錯誤';
+        invalid = true;
+      } else if (item.type === 'violation' && !parsed.empty) {
+        text = parsed.sign === 1 ? '→ ' + state.rules.violationClean : '→ ' + Math.round(itemScore(item, parsed, ctx));
+      } else if (item.type === 'score' && parsed.sign === 1) {
+        text = '→ 100';
+      } else if (item.type === 'bonus' && !parsed.empty) {
+        text = '+' + (Number.isInteger(parsed.num) ? parsed.num : parsed.num.toFixed(1));
+      }
+      hint.textContent = text;
+      hint.classList.toggle('invalid', invalid);
+    }
+  }
+
+  // 表尾各欄平均
+  for (const item of items) {
+    const values = rows
+      .filter((r) => r.hasData)
+      .map((r) => r.scores[item.id])
+      .filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
+    const cell = document.querySelector(`.avg-cell[data-item="${item.id}"]`);
+    if (!cell) continue;
+    cell.textContent = values.length ? fmt(average(values), 1) : '—';
+    cell.title = values.length
+      ? `最高 ${fmt(Math.max(...values), 1)}／最低 ${fmt(Math.min(...values), 1)}`
+      : '';
+  }
+
+  const totals = rows.filter((r) => r.hasData).map((r) => r.total);
+  const avgTotal = $('#avgTotal');
+  if (avgTotal) avgTotal.textContent = totals.length ? fmt(average(totals), 2) : '—';
+
+  renderLiveSummary(rows);
+}
+
+function renderAll() {
+  ui.grade = Number(ui.grade);
+  const ids = classIdsForGrade(ui.grade);
+  if (!ids.includes(ui.classId)) ui.classId = ids[0];
+  if (!ui.classId) return;
+
+  renderGradeTabs();
+  renderClassTabs();
+  renderTable();
+  renderSaveStatus();
+
+  const addBtn = $('#btnAddStudent');
+  addBtn.disabled = getStudents().length >= MAX_STUDENTS;
+  addBtn.textContent = getStudents().length >= MAX_STUDENTS ? '已達 30 人' : '＋ 新增學生';
+}
+
+/* =========================================================
+   統計
+   ========================================================= */
+function gradePill(total) {
+  if (total >= 90) return '<span class="grade-pill a">優</span>';
+  if (total >= 80) return '<span class="grade-pill b">甲</span>';
+  if (total >= 70) return '<span class="grade-pill c">乙</span>';
+  if (total >= 60) return '<span class="grade-pill d">丙</span>';
+  return '<span class="grade-pill f">丁</span>';
+}
+
+function collectStatRows(scope) {
+  const grade = ui.grade;
+  const items = state.schemes[grade];
+  let rows = [];
+
+  if (scope === 'class') {
+    rows = computeRows(getStudents(), items).map((r) => ({
+      ...r,
+      className: getClass().name,
+      classId: ui.classId
+    }));
+  } else {
+    for (const classId of classIdsForGrade(grade)) {
+      const cls = state.classes[classId];
+      const classRows = computeRows(cls.students, items).map((r) => ({
+        ...r,
+        className: cls.name,
+        classId
+      }));
+      rows = rows.concat(classRows);
+    }
+  }
+  return rows.filter((r) => r.hasData);
+}
+
+function renderStats() {
+  const scope = $('#statScope').value;
+  const grade = ui.grade;
+  const items = state.schemes[grade];
+  const rows = collectStatRows(scope);
+  const totals = rows.map((r) => r.total);
+  const passing = Number(state.rules.passing) || 60;
+  const passCount = rows.filter((r) => r.total >= passing).length;
+  const incomplete = rows.filter((r) => r.missing).length;
+  const label = scope === 'class'
+    ? `${CN[grade]}年級 · ${getClass().name}`
+    : `${CN[grade]}年級 · 全年級（${classIdsForGrade(grade).length} 班）`;
+
+  $('#statMeta').textContent = `${label} · 已輸入 ${rows.length} 人`;
+
+  const cards = [
+    ['人數', rows.length],
+    ['平均', fmt(average(totals), 2)],
+    ['中位數', fmt(median(totals), 2)],
+    ['最高', totals.length ? fmt(Math.max(...totals), 1) : '—'],
+    ['最低', totals.length ? fmt(Math.min(...totals), 1) : '—'],
+    ['及格率', rows.length ? Math.round(passCount / rows.length * 100) + '%' : '—'],
+    ['未完成', incomplete]
+  ];
+  $('#statCards').innerHTML = cards.map(([labelText, value]) => `
+    <div class="stat-card"><div class="label">${labelText}</div><div class="value">${value}</div></div>
+  `).join('');
+
+  // 分數分布
+  const buckets = [
+    { label: '90–100', min: 90, max: Infinity, count: 0 },
+    { label: '80–89', min: 80, max: 90, count: 0 },
+    { label: '70–79', min: 70, max: 80, count: 0 },
+    { label: '60–69', min: 60, max: 70, count: 0 },
+    { label: '60 以下', min: -Infinity, max: 60, count: 0 }
+  ];
+  for (const t of totals) {
+    const b = buckets.find((x) => t >= x.min && t < x.max);
+    if (b) b.count++;
+  }
+  const maxCount = Math.max(1, ...buckets.map((b) => b.count));
+  $('#statDist').innerHTML = buckets.map((b) => `
+    <div class="dist-row">
+      <span class="dist-label">${b.label}</span>
+      <div class="dist-bar"><i style="width:${(b.count / maxCount * 100).toFixed(1)}%"></i></div>
+      <span class="dist-count">${b.count} 人</span>
+    </div>
+  `).join('') + `<div class="muted" style="font-size:12px;margin-top:8px">共 ${rows.length} 人；及格 ${passCount} 人、未及格 ${rows.length - passCount} 人。</div>`;
+
+  // 各項成績
+  let itemRows = '';
+  for (const item of items) {
+    const values = rows.map((r) => r.scores[item.id]).filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
+    let note = '';
+    if (item.type === 'violation') {
+      const v = rows.reduce((sum, r) => sum + (r.violations || 0), 0);
+      note = `違規合計 ${v} 次`;
+    } else if (item.type === 'bonus') {
+      const v = rows.reduce((sum, r) => sum + (r.bonus || 0), 0);
+      note = `加分合計 ${fmt(v, 1)} 分`;
+    } else {
+      note = `比例 ${item.weight}%`;
+    }
+    itemRows += `<tr>
+      <td class="left">${esc(item.name)}</td>
+      <td>${fmt(average(values), 1)}</td>
+      <td>${values.length ? fmt(Math.max(...values), 1) : '—'}</td>
+      <td>${values.length ? fmt(Math.min(...values), 1) : '—'}</td>
+      <td class="left muted">${note}</td>
+    </tr>`;
+  }
+  $('#statItems').innerHTML = `<table class="data-table">
+    <thead><tr><th class="left">欄位</th><th>平均</th><th>最高</th><th>最低</th><th class="left">備註</th></tr></thead>
+    <tbody>${itemRows || '<tr><td colspan="5" class="muted">尚無資料</td></tr>'}</tbody>
+  </table>`;
+
+  // 班級比較（全年級）
+  const classesWrap = $('#statClassesWrap');
+  if (scope === 'grade') {
+    classesWrap.hidden = false;
+    const classRows = classIdsForGrade(grade).map((classId) => {
+      const cls = state.classes[classId];
+      const r = computeRows(cls.students, items).filter((x) => x.hasData);
+      const ts = r.map((x) => x.total);
+      return {
+        name: cls.name,
+        count: r.length,
+        avg: average(ts),
+        pass: r.length ? Math.round(r.filter((x) => x.total >= passing).length / r.length * 100) : null,
+        incomplete: r.filter((x) => x.missing).length
+      };
+    });
+    $('#statClasses').innerHTML = `<table class="data-table">
+      <thead><tr><th class="left">班級</th><th>已輸入</th><th>平均</th><th>及格率</th><th>未完成</th></tr></thead>
+      <tbody>${classRows.map((c) => `<tr>
+        <td class="left">${esc(c.name)}</td>
+        <td>${c.count}</td>
+        <td class="total">${fmt(c.avg, 2)}</td>
+        <td>${c.pass === null ? '—' : c.pass + '%'}</td>
+        <td>${c.incomplete}</td>
+      </tr>`).join('')}</tbody>
+    </table>`;
+  } else {
+    classesWrap.hidden = true;
+  }
+
+  // 排名
+  const ranked = [...rows].sort((a, b) => b.total - a.total || a.seat - b.seat);
+  let rank = 0;
+  let previous = null;
+  ranked.forEach((r, i) => {
+    if (previous === null || r.total !== previous) rank = i + 1;
+    previous = r.total;
+    r.rank = rank;
+  });
+  $('#statRank').innerHTML = ranked.length ? `<table class="data-table">
+    <thead><tr><th>名次</th>${scope === 'grade' ? '<th class="left">班級</th>' : ''}<th>座號</th><th class="left">姓名</th><th>總分</th><th>等第</th></tr></thead>
+    <tbody>${ranked.map((r) => `<tr>
+      <td>${r.rank}</td>
+      ${scope === 'grade' ? `<td class="left">${esc(r.className)}</td>` : ''}
+      <td>${r.seat}</td>
+      <td class="left">${esc(r.student.name) || '（未填姓名）'}</td>
+      <td class="total">${fmt(r.total, 2)}</td>
+      <td>${gradePill(r.total)}</td>
+    </tr>`).join('')}</tbody>
+  </table>` : '<p class="muted">尚無可排名的資料。</p>';
+}
+
+function openStats() {
+  $('#statScope').value = 'class';
+  renderStats();
+  showModal('statsModal');
+}
+
+/* =========================================================
+   設定
+   ========================================================= */
+let draft = null;
+let settingsTab = 'rules';
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function openSettings() {
+  draft = { rules: clone(state.rules), schemes: clone(state.schemes) };
+  settingsTab = 'rules';
+  renderSettings();
+  showModal('settingsModal');
+}
+
+function schemeBlock(grade) {
+  const items = draft.schemes[grade] || [];
+  const sections = groupSections(items);
+  let rows = '';
+
+  for (const sec of sections) {
+    if (sec.name) {
+      const weight = sec.items.reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
+      rows += `<tr class="section-row"><td colspan="3">${esc(sec.name)} <span style="font-weight:500">（${weight}%）</span></td></tr>`;
+    }
+    for (const item of sec.items) {
+      const weightCell = item.type === 'bonus'
+        ? '<span class="muted">—</span>'
+        : `<input type="number" min="0" max="200" step="1" data-grade="${grade}" data-item-id="${esc(item.id)}" data-field="weight" value="${item.weight}">`;
+      const typeCell = item.type === 'bonus'
+        ? '<span class="tag bonus">加分（加總分）</span>'
+        : `<select class="type-select" data-grade="${grade}" data-item-id="${esc(item.id)}" data-field="type">
+            <option value="score"${item.type === 'score' ? ' selected' : ''}>分數（0–100）</option>
+            <option value="violation"${item.type === 'violation' ? ' selected' : ''}>違規次數</option>
+          </select>`;
+      rows += `<tr>
+        <td><input class="text-input" data-grade="${grade}" data-item-id="${esc(item.id)}" data-field="name" value="${esc(item.name)}"></td>
+        <td>${weightCell}</td>
+        <td>${typeCell}</td>
+      </tr>`;
+    }
+  }
+
+  const total = items.filter((it) => it.type !== 'bonus')
+    .reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
+
+  return `<div class="scheme-block" data-grade="${grade}">
+    <div class="scheme-head">
+      <h4>${CN[grade]}年級</h4>
+      <span class="weight-sum${total === 100 ? ' ok' : ''}">比例合計 ${total}%</span>
+    </div>
+    <table class="mini-table">
+      <thead><tr><th style="width:45%">欄位名稱</th><th style="width:22%">比例（%）</th><th>輸入方式</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">
+      比例不必剛好 100，系統會依合計比例換算；「違規次數」欄位可輸入 <b>-3</b> 或 <b>3</b> 代表違規 3 次。
+    </p>
+  </div>`;
+}
+
+function renderSettings() {
+  $$('#settingsTabs .tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.tab === settingsTab);
+  });
+
+  const body = $('#settingsBody');
+  if (settingsTab === 'rules') {
+    body.innerHTML = `
+      <div class="form-grid">
+        <label>違規 0 次（或加分表現）的分數
+          <input type="number" min="0" max="100" step="1" data-rule="violationClean" value="${draft.rules.violationClean}">
+        </label>
+        <label>全班違規最多次的分數
+          <input type="number" min="0" max="100" step="1" data-rule="violationWorst" value="${draft.rules.violationWorst}">
+        </label>
+        <label>總分上限（含加分）
+          <input type="number" min="0" max="150" step="1" data-rule="cap" value="${draft.rules.cap}">
+        </label>
+        <label>及格分數
+          <input type="number" min="0" max="100" step="1" data-rule="passing" value="${draft.rules.passing}">
+        </label>
+      </div>
+      <div class="rule-block">
+        <h3>違規次數怎麼換算？</h3>
+        <ul>
+          <li>0 次（或空白）以 <b>${draft.rules.violationClean} 分</b>計算。</li>
+          <li>全班最多次以 <b>${draft.rules.violationWorst} 分</b>計算，中間依次數比例線性換算。</li>
+          <li>輸入 <code>+5</code> 視為加分表現，該欄以 <b>${draft.rules.violationClean} 分</b>計算。</li>
+        </ul>
+      </div>
+      <div class="rule-block">
+        <h3>加分欄怎麼計算？</h3>
+        <ul>
+          <li>輸入 <code>+5</code> 或 <code>5</code>，直接把 5 分加至總分。</li>
+          <li>總分最高為 <b>${draft.rules.cap} 分</b>。</li>
+        </ul>
+      </div>`;
+  } else if (settingsTab === 'g1') {
+    body.innerHTML = schemeBlock(1);
+  } else {
+    body.innerHTML = schemeBlock(3) + schemeBlock(5);
+  }
+  updateWeightSums();
+}
+
+function updateWeightSums() {
+  $$('#settingsBody .scheme-block').forEach((block) => {
+    const grade = block.dataset.grade;
+    const total = Array.from(block.querySelectorAll('input[data-field="weight"]'))
+      .reduce((sum, input) => sum + (parseFloat(input.value) || 0), 0);
+    const badge = block.querySelector('.weight-sum');
+    if (badge) {
+      badge.textContent = `比例合計 ${total}%`;
+      badge.classList.toggle('ok', total === 100);
+    }
+  });
+}
+
+function saveSettings() {
+  // 讀取規則
+  $$('#settingsBody [data-rule]').forEach((input) => {
+    const key = input.dataset.rule;
+    const value = parseFloat(input.value);
+    if (Number.isFinite(value)) draft.rules[key] = clamp(value, 0, 200);
+  });
+
+  // 讀取欄位設定
+  $$('#settingsBody [data-item-id]').forEach((input) => {
+    const grade = Number(input.dataset.grade);
+    const item = (draft.schemes[grade] || []).find((it) => it.id === input.dataset.itemId);
+    if (!item) return;
+    const field = input.dataset.field;
+    if (field === 'name') {
+      const value = input.value.trim();
+      if (value) item.name = value;
+    } else if (field === 'weight') {
+      item.weight = Math.max(0, parseFloat(input.value) || 0);
+    } else if (field === 'type') {
+      item.type = input.value;
+    }
+  });
+
+  // 驗證比例
+  for (const g of GRADES) {
+    const items = draft.schemes[g] || [];
+    const total = items.filter((it) => it.type !== 'bonus')
+      .reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
+    if (total <= 0) {
+      toast(`${CN[g]}年級的比例合計必須大於 0`);
+      return;
+    }
+  }
+  if (draft.rules.violationWorst > draft.rules.violationClean) {
+    toast('「違規最多次」的分數不可高於「0 次」的分數');
+    return;
+  }
+
+  state.rules = draft.rules;
+  state.schemes = draft.schemes;
+  saveState();
+  renderAll();
+  hideModal('settingsModal');
+  toast('設定已儲存');
+}
+
+/* =========================================================
+   計分說明
+   ========================================================= */
+function renderRulesDoc() {
+  const r = state.rules;
+  $('#rulesBody').innerHTML = `
+    <div class="rule-block">
+      <h3>一般分數欄</h3>
+      <ul>
+        <li>直接輸入 <code>0</code>–<code>100</code> 的分數。</li>
+        <li>輸入 <code>+5</code> 代表加分表現，該欄以 100 分計算。</li>
+      </ul>
+    </div>
+
+    <div class="rule-block">
+      <h3>違規次數欄</h3>
+      <ul>
+        <li>在設定中把欄位改成「違規次數」後，輸入 <code>-3</code> 或 <code>3</code> 代表違規 3 次。</li>
+        <li><b>0 次或空白</b>：以 <b>${r.violationClean} 分</b>計算。</li>
+        <li><b>全班最多次</b>：以 <b>${r.violationWorst} 分</b>計算。</li>
+        <li>其他次數依比例線性換算；輸入 <code>+5</code> 視為加分表現，以 <b>${r.violationClean} 分</b>計算。</li>
+      </ul>
+      <div class="formula">
+        範例：全班最多違規 4 次，某生違規 1 次 →
+        ${r.violationClean} −（1 ÷ 4）×（${r.violationClean} − ${r.violationWorst}）＝
+        <b>${(r.violationClean - (1 / 4) * (r.violationClean - r.violationWorst)).toFixed(1)} 分</b>
+      </div>
+    </div>
+
+    <div class="rule-block">
+      <h3>加分欄</h3>
+      <ul>
+        <li>輸入 <code>+5</code> 或 <code>5</code>，直接把 5 分加至總分。</li>
+        <li>總分最高為 <b>${r.cap} 分</b>；及格分數為 <b>${r.passing} 分</b>。</li>
+      </ul>
+    </div>
+
+    <div class="rule-block">
+      <h3>總分計算</h3>
+      <div class="formula">
+        總分 ＝ Σ（各欄分數 × 該欄比例）÷ Σ（比例）＋ 加分，最高 ${r.cap} 分。
+      </div>
+      <ul>
+        <li>三／五年級預設比例：課堂參與 30%、學習態度 10%、智能學習成果 30%、實作表現 30%（考試一、考試二各 15%，加分另計）。</li>
+        <li>一年級預設三個成績欄 40%／30%／30%，可在設定中調整。</li>
+      </ul>
+    </div>
+
+    <div class="rule-block">
+      <h3>資料保存</h3>
+      <ul>
+        <li>輸入後會自動儲存在<b>這台電腦的瀏覽器</b>；更換瀏覽器或清除瀏覽器資料會看不到。</li>
+        <li>建議定期按「備份」下載 JSON 檔；換電腦時用「還原」匯入。</li>
+      </ul>
+    </div>`;
+}
+
+/* =========================================================
+   Modal
+   ========================================================= */
+function showModal(id) {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.hidden = false;
+  document.body.classList.add('modal-open');
+}
+
+function hideModal(id) {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.hidden = true;
+  if ($$('.modal:not([hidden])').length === 0) {
+    document.body.classList.remove('modal-open');
+  }
+}
+
+/* =========================================================
+   匯出 / 匯入 / 列印
+   ========================================================= */
+function gradeLetter(total) {
+  if (total >= 90) return '優';
+  if (total >= 80) return '甲';
+  if (total >= 70) return '乙';
+  if (total >= 60) return '丙';
+  return '丁';
+}
+
+function csvCell(value) {
+  const s = String(value === null || value === undefined ? '' : value);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function download(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+function exportClassCsv() {
+  const cls = getClass();
+  const items = state.schemes[ui.grade];
+  const rows = computeRows(cls.students, items);
+  const byId = new Map(rows.map((r) => [r.student.id, r]));
+
+  const header = ['座號', '姓名', ...items.map((it) => it.name + (it.type === 'bonus' ? '（加分）' : '')), '總分', '等第'];
+  const lines = [header.map(csvCell).join(',')];
+
+  cls.students.forEach((st, index) => {
+    const row = byId.get(st.id);
+    const cells = [st.seat || index + 1, st.name];
+    for (const item of items) cells.push(st.scores[item.id] ?? '');
+    cells.push(row && row.hasData ? row.total.toFixed(2) : '');
+    cells.push(row && row.hasData ? gradeLetter(row.total) : '');
+    lines.push(cells.map(csvCell).join(','));
+  });
+
+  const csv = '\uFEFF' + lines.join('\r\n');
+  download(`成績_${cls.name}_${today()}.csv`, csv, 'text/csv;charset=utf-8');
+  toast(`已匯出 ${cls.name} 成績`);
+}
+
+function exportBackup() {
+  download(`成績系統備份_${today()}.json`, JSON.stringify(state, null, 2), 'application/json');
+  toast('已下載備份檔');
+}
+
+async function importBackup(file) {
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || !data.classes || !data.schemes) {
+      throw new Error('格式不符');
+    }
+    if (!confirm('還原備份會覆蓋目前所有資料，確定要繼續嗎？')) return;
+    state = normalizeState(data);
+    saveState();
+    ui = { grade: 1, classId: classIdsForGrade(1)[0] };
+    renderAll();
+    toast('已還原備份');
+  } catch (err) {
+    alert('無法還原：檔案格式不正確。');
+    console.error(err);
+  } finally {
+    $('#importFile').value = '';
+  }
+}
+
+function printCurrent() {
+  const cls = getClass();
+  $('#printHead').textContent = `${cls.name}　成績表　（列印日期：${today()}）`;
+  window.print();
+}
+
+/* =========================================================
+   名單維護
+   ========================================================= */
+function findStudent(sid) {
+  const cls = getClass();
+  return cls ? cls.students.find((st) => st.id === sid) : null;
+}
+
+function addStudent() {
+  const cls = getClass();
+  if (!cls) return;
+  if (cls.students.length >= MAX_STUDENTS) {
+    toast('每班最多 30 人');
+    return;
+  }
+  const maxSeat = cls.students.reduce((max, st) => Math.max(max, Number(st.seat) || 0), 0);
+  cls.students.push({ id: uid(), seat: maxSeat + 1, name: '', scores: {} });
+  saveState();
+  renderAll();
+  const rows = $('#gradeTable tbody').querySelectorAll('tr');
+  const last = rows[rows.length - 1];
+  if (last) last.querySelector('.name-input')?.focus();
+}
+
+function deleteStudent(sid) {
+  const cls = getClass();
+  if (!cls) return;
+  const index = cls.students.findIndex((st) => st.id === sid);
+  if (index < 0) return;
+  const st = cls.students[index];
+  const label = st.name || `座號 ${st.seat || index + 1}`;
+  if (!confirm(`刪除「${label}」的整列資料？`)) return;
+  cls.students.splice(index, 1);
+  saveState();
+  renderAll();
+  toast('已刪除');
+}
+
+/* =========================================================
+   事件綁定
+   ========================================================= */
+function wireEvents() {
+  $('#gradeTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-grade]');
+    if (!btn) return;
+    ui.grade = Number(btn.dataset.grade);
+    ui.classId = classIdsForGrade(ui.grade)[0];
+    renderAll();
+  });
+
+  $('#classTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-class]');
+    if (!btn) return;
+    ui.classId = btn.dataset.class;
+    renderAll();
+  });
+
+  const table = $('#gradeTable');
+
+  table.addEventListener('input', (e) => {
+    const input = e.target;
+    if (input.classList.contains('score-input')) {
+      const st = findStudent(input.dataset.sid);
+      if (!st) return;
+      st.scores[input.dataset.item] = input.value;
+      scheduleSave();
+      refreshComputed();
+    } else if (input.classList.contains('name-input')) {
+      const st = findStudent(input.dataset.sid);
+      if (!st) return;
+      st.name = input.value;
+      scheduleSave();
+    }
+  });
+
+  table.addEventListener('focusin', (e) => {
+    if (e.target.classList.contains('score-input')) e.target.select();
+  });
+
+  table.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    const input = e.target;
+    if (input.classList.contains('score-input')) {
+      e.preventDefault();
+      const sameColumn = Array.from(table.querySelectorAll(`.score-input[data-item="${input.dataset.item}"]`));
+      const index = sameColumn.indexOf(input);
+      if (index >= 0 && index + 1 < sameColumn.length) {
+        sameColumn[index + 1].focus();
+      } else {
+        input.blur();
+      }
+    } else if (input.classList.contains('name-input')) {
+      e.preventDefault();
+      const next = input.closest('tr').nextElementSibling;
+      if (next) next.querySelector('.name-input')?.focus();
+    }
+  });
+
+  table.addEventListener('click', (e) => {
+    const btn = e.target.closest('.row-del');
+    if (btn) deleteStudent(btn.dataset.sid);
+  });
+
+  $('#btnAddStudent').addEventListener('click', addStudent);
+  $('#btnStats').addEventListener('click', openStats);
+  $('#btnRules').addEventListener('click', () => {
+    renderRulesDoc();
+    showModal('rulesModal');
+  });
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnSaveSettings').addEventListener('click', saveSettings);
+  $('#btnResetSettings').addEventListener('click', () => {
+    if (!confirm('要恢復所有欄位與規則的預設值嗎？（儲存後才會套用）')) return;
+    draft = { rules: defaultRules(), schemes: defaultSchemes() };
+    renderSettings();
+    toast('已載入預設值，請按「儲存設定」套用');
+  });
+
+  $('#settingsTabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (!tab) return;
+    settingsTab = tab.dataset.tab;
+    renderSettings();
+  });
+
+  $('#settingsBody').addEventListener('input', (e) => {
+    if (e.target.matches('input[data-field="weight"]')) updateWeightSums();
+  });
+
+  $('#statScope').addEventListener('change', renderStats);
+
+  $('#btnCsv').addEventListener('click', exportClassCsv);
+  $('#btnBackup').addEventListener('click', exportBackup);
+  $('#btnRestore').addEventListener('click', () => $('#importFile').click());
+  $('#btnPrint').addEventListener('click', printCurrent);
+  $('#importFile').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) importBackup(file);
+  });
+
+  document.addEventListener('click', (e) => {
+    const closer = e.target.closest('[data-close]');
+    if (closer) hideModal(closer.dataset.close);
+  });
+
+  $$('.modal').forEach((modal) => {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) hideModal(modal.id);
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = $$('.modal:not([hidden])');
+    if (open.length) hideModal(open[open.length - 1].id);
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    saveState();
+  });
+}
+
+/* =========================================================
+   啟動
+   ========================================================= */
+function init() {
+  applyRosterIfBlank();
+  const ids = classIdsForGrade(1);
+  ui = { grade: 1, classId: ids[0] };
+  renderAll();
+  wireEvents();
+  renderSaveStatus();
+}
+
+init();

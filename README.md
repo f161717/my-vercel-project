@@ -10,7 +10,8 @@ my-first-project/
 │   ├── neko-sudoku/                 純前端貓咪數獨（單一 HTML）
 │   ├── neko-sudoku-online/          貓咪數獨線上排行榜（Flask + SQLite / Turso）
 │   ├── math-logic-survey/           離線版數學邏輯問卷（Flask）
-│   └── math-logic-survey-online/    線上版問卷（Flask + Turso，獨立 Git repo）
+│   ├── math-logic-survey-online/    線上版問卷（Flask + Turso，獨立 Git repo）
+│   └── grade-entry/                 一／三／五年級成績輸入與統計（純前端）
 ├── archive/                         舊的壓縮檔備份（不進版控）
 ├── notes/                           零散筆記
 └── README.md
@@ -44,6 +45,15 @@ my-first-project/
 - 遠端：<https://github.com/f161717/math-logic-survey>
 - 環境變數：複製 `.env.example` 為 `.env.local`，填入 Turso 與 Flask 相關設定。
 - 若修改這裡的程式，請進入該資料夾單獨 commit / push，母 repo 只會記錄它指向的 commit。
+
+### 5. grade-entry（成績輸入系統）
+
+- 位置：`projects/grade-entry/`
+- 純前端靜態網頁，直接用瀏覽器開啟 `index.html` 即可，不需要伺服器。
+- 支援一、三、五年級共 14 班，座號與姓名由 `各班資料.xlsx` 整理成 `roster.js`。
+- 可調整各項比例、違規次數換算、加分明細，並提供統計、CSV 匯出、JSON 備份／還原與列印。
+- 資料存在瀏覽器的 `localStorage`，請定期使用「備份」下載 JSON。
+- 詳細說明見 `projects/grade-entry/README.md`。
 
 ## Git 使用方式
 
