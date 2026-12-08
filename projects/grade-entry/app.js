@@ -1203,9 +1203,19 @@ function wireEvents() {
   });
 
   table.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing) return;
+    if (e.isComposing) return;
     const input = e.target;
-    if (input.classList.contains('score-input')) {
+
+    if (!input.classList.contains('score-input')) {
+      if (e.key === 'Enter' && input.classList.contains('name-input')) {
+        e.preventDefault();
+        const next = input.closest('tr').nextElementSibling;
+        if (next) next.querySelector('.name-input')?.focus();
+      }
+      return;
+    }
+
+    if (e.key === 'Enter') {
       e.preventDefault();
       const sameColumn = Array.from(table.querySelectorAll(`.score-input[data-item="${input.dataset.item}"]`));
       const index = sameColumn.indexOf(input);
@@ -1214,10 +1224,24 @@ function wireEvents() {
       } else {
         input.blur();
       }
-    } else if (input.classList.contains('name-input')) {
+      return;
+    }
+
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      const next = input.closest('tr').nextElementSibling;
-      if (next) next.querySelector('.name-input')?.focus();
+      const sameColumn = Array.from(table.querySelectorAll(`.score-input[data-item="${input.dataset.item}"]`));
+      const index = sameColumn.indexOf(input);
+      const target = sameColumn[index + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (target) target.focus();
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const rowInputs = Array.from(input.closest('tr').querySelectorAll('.score-input'));
+      const index = rowInputs.indexOf(input);
+      const target = rowInputs[index + (e.key === 'ArrowRight' ? 1 : -1)];
+      if (target) target.focus();
     }
   });
 
