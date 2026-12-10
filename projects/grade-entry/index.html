@@ -46,8 +46,8 @@
   </div>
   <p class="table-hint">
     可直接輸入 0–100 的分數；標示為「違規次數」的欄位可輸入 <b>-3</b>（違規 3 次）或 <b>+5</b>（加分表現）；
-    加分欄輸入 <b>+5</b> 會直接加至總分。輸入時可用 <b>方向鍵</b> 上下左右移動，按 <b>Enter</b> 跳到下一列同一欄。
-    詳細規則請看「計分說明」。
+    加分欄輸入 <b>+5</b> 會直接加至總分。有啟用「範圍換算」的欄位，會先換算成設定分數再乘比例，超出範圍以橘色標示。
+    輸入時可用 <b>方向鍵</b> 上下左右移動，按 <b>Enter</b> 跳到下一列同一欄。詳細規則請看「計分說明」。
   </p>
 </main>
 
@@ -69,8 +69,9 @@
     </div>
     <div class="tabbar" id="settingsTabs">
       <button class="tab active" data-tab="rules" type="button">計分規則</button>
-      <button class="tab" data-tab="g1" type="button">一年級欄位</button>
-      <button class="tab" data-tab="g35" type="button">三／五年級欄位</button>
+      <button class="tab" data-tab="g1" type="button">一年級</button>
+      <button class="tab" data-tab="g3" type="button">三年級</button>
+      <button class="tab" data-tab="g5" type="button">五年級</button>
     </div>
     <div class="modal-body" id="settingsBody"></div>
     <div class="modal-foot">

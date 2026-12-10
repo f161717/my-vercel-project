@@ -20,13 +20,24 @@ function defaultRules() {
   };
 }
 
+/** 預設的範圍換算設定：原始 -25～+3 → 該項分數 75～105。 */
+function defaultRange(enabled = false) {
+  return { enabled, srcMin: -25, srcMax: 3, dstMin: 75, dstMax: 105 };
+}
+
+const RANGE_ITEM_IDS = [
+  'g1-a',
+  'g3-participation', 'g3-supplies',
+  'g5-participation', 'g5-supplies'
+];
+
 function makeScheme35(g) {
   return [
-    { id: `g${g}-participation`, section: '課堂參與', name: '課堂參與', weight: 30, type: 'score' },
-    { id: `g${g}-supplies`, section: '學習態度', name: '攜帶學用品', weight: 10, type: 'score' },
-    { id: `g${g}-intel`, section: '智能學習成果', name: '智能學習成果', weight: 30, type: 'score' },
-    { id: `g${g}-exam1`, section: '實作表現', name: '考試一', weight: 15, type: 'score' },
-    { id: `g${g}-exam2`, section: '實作表現', name: '考試二', weight: 15, type: 'score' },
+    { id: `g${g}-participation`, section: '課堂參與', name: '課堂參與', weight: 30, type: 'score', range: defaultRange(true) },
+    { id: `g${g}-supplies`, section: '學習態度', name: '攜帶學用品', weight: 10, type: 'score', range: defaultRange(true) },
+    { id: `g${g}-intel`, section: '智能學習成果', name: '智能學習成果', weight: 30, type: 'score', range: defaultRange(false) },
+    { id: `g${g}-exam1`, section: '實作表現', name: '考試一', weight: 15, type: 'score', range: defaultRange(false) },
+    { id: `g${g}-exam2`, section: '實作表現', name: '考試二', weight: 15, type: 'score', range: defaultRange(false) },
     { id: `g${g}-bonus`, section: '實作表現', name: '加分', weight: 0, type: 'bonus' }
   ];
 }
@@ -34,9 +45,9 @@ function makeScheme35(g) {
 function defaultSchemes() {
   return {
     1: [
-      { id: 'g1-a', section: '', name: '成績一', weight: 40, type: 'score' },
-      { id: 'g1-b', section: '', name: '成績二', weight: 30, type: 'score' },
-      { id: 'g1-c', section: '', name: '成績三', weight: 30, type: 'score' }
+      { id: 'g1-a', section: '', name: '成績一', weight: 40, type: 'score', range: defaultRange(true) },
+      { id: 'g1-b', section: '', name: '成績二', weight: 30, type: 'score', range: defaultRange(false) },
+      { id: 'g1-c', section: '', name: '成績三', weight: 30, type: 'score', range: defaultRange(false) }
     ],
     3: makeScheme35(3),
     5: makeScheme35(5)
@@ -81,6 +92,22 @@ function createDefaultState() {
   };
 }
 
+function normalizeRange(range) {
+  if (!range || typeof range !== 'object') return null;
+  const num = (value, fallback) => {
+    if (value === null || value === undefined || String(value).trim() === '') return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  return {
+    enabled: !!range.enabled,
+    srcMin: num(range.srcMin, -25),
+    srcMax: num(range.srcMax, 3),
+    dstMin: num(range.dstMin, 75),
+    dstMax: num(range.dstMax, 105)
+  };
+}
+
 function normalizeState(input) {
   const def = createDefaultState();
   if (!input || typeof input !== 'object') return def;
@@ -99,7 +126,8 @@ function normalizeState(input) {
       section: String(it.section || ''),
       name: String(it.name || '未命名'),
       weight: Number(it.weight) || 0,
-      type: ['score', 'violation', 'bonus'].includes(it.type) ? it.type : 'score'
+      type: ['score', 'violation', 'bonus'].includes(it.type) ? it.type : 'score',
+      range: normalizeRange(it.range)
     }));
   }
 
@@ -121,6 +149,7 @@ function normalizeState(input) {
     }
   }
   migrateParticipation(s);
+  migrateRanges(s);
   return s;
 }
 
@@ -158,6 +187,24 @@ function migrateParticipation(s) {
         }
         for (const id of oldIds) delete st.scores[id];
       }
+    }
+  }
+}
+
+/**
+ * 為舊資料補上範圍換算設定。
+ * 課堂參與／攜帶學用品（三、五年級）與一年級成績一預設啟用 -25～+3 → 75～105；
+ * 其他分數欄位預設不啟用，可在設定中自行勾選。
+ */
+function migrateRanges(s) {
+  for (const g of GRADES) {
+    for (const item of s.schemes[g] || []) {
+      if (item.range) {
+        item.range = normalizeRange(item.range);
+        continue;
+      }
+      if (item.type !== 'score') continue;
+      item.range = defaultRange(RANGE_ITEM_IDS.includes(item.id));
     }
   }
 }
@@ -229,6 +276,14 @@ function fmt(n, digits = 2) {
   return n === null || n === undefined || Number.isNaN(n) ? '—' : n.toFixed(digits);
 }
 
+function numLabel(n) {
+  return Number.isInteger(Number(n)) ? String(Number(n)) : Number(n).toFixed(1);
+}
+
+function numAttr(n) {
+  return Number.isFinite(Number(n)) ? String(Number(n)) : '';
+}
+
 function esc(value) {
   return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -290,9 +345,34 @@ function parseRaw(raw) {
   };
 }
 
+function isRangeItem(item) {
+  return !!(item && item.type === 'score' && item.range && item.range.enabled);
+}
+
+/**
+ * 將原始輸入線性換算成該項分數。
+ * 例如 -25～+3 → 75～105：-25→75、0→101.8、+3→105。
+ * 超出原始範圍仍照同一條公式延伸，最低以 0 分計。
+ */
+function rangeInfo(item, parsed) {
+  if (!isRangeItem(item) || !parsed || parsed.empty || parsed.invalid) return null;
+  const r = item.range;
+  const raw = parsed.sign === -1 ? -parsed.num : parsed.num;
+  const span = r.srcMax - r.srcMin;
+  const converted = span > 0
+    ? r.dstMin + (raw - r.srcMin) * (r.dstMax - r.dstMin) / span
+    : r.dstMin;
+  return {
+    raw,
+    value: Math.max(0, converted),
+    outOfRange: raw < r.srcMin || raw > r.srcMax
+  };
+}
+
 /**
  * 單欄分數：
  * - score：0–100；輸入 +n 視為加分表現，以滿分計。
+ *   若啟用範圍換算，則 +n 視為數字 +n，先換算成該項分數。
  * - violation：空白或 0 次 = clean；最多次 = worst；中間線性換算；+n 視為表現良好，以 clean 計。
  * - bonus：回傳原始加分點數，直接加至總分。
  */
@@ -312,6 +392,8 @@ function itemScore(item, parsed, ctx) {
     const ratio = Math.min(parsed.num, max) / max;
     return rules.violationClean - ratio * (rules.violationClean - rules.violationWorst);
   }
+  const range = rangeInfo(item, parsed);
+  if (range) return range.value;
   if (parsed.empty || parsed.invalid) return null;
   if (parsed.sign === 1) return 100;
   return clamp(parsed.num, 0, 100);
@@ -451,7 +533,12 @@ function renderClassTabs() {
 
 function itemHead(item) {
   const badge = item.type === 'bonus' ? '加分' : `${item.weight}%`;
-  return `<th class="item-head ${item.type}">${esc(item.name)}<span class="item-weight">${badge}</span></th>`;
+  const range = isRangeItem(item)
+    ? `原始 ${numLabel(item.range.srcMin)}～${numLabel(item.range.srcMax)}｜換算 ${numLabel(item.range.dstMin)}～${numLabel(item.range.dstMax)}`
+    : '';
+  const cls = isRangeItem(item) ? ' range' : '';
+  const title = range ? ` title="${esc(range)}"` : '';
+  return `<th class="item-head ${item.type}${cls}"${title}>${esc(item.name)}<span class="item-weight">${badge}</span></th>`;
 }
 
 function renderTable() {
@@ -569,14 +656,22 @@ function refreshComputed() {
       const input = tr.querySelector(`input[data-item="${item.id}"]`);
       if (!input) continue;
       const parsed = parseRaw(st.scores[item.id]);
+      const range = rangeInfo(item, parsed);
       const hint = input.parentElement.querySelector('.calc-hint');
       input.classList.toggle('invalid', parsed.invalid);
+      input.classList.toggle('out-of-range', !!range && range.outOfRange);
+      input.title = '';
 
       let text = '';
       let invalid = false;
       if (parsed.invalid) {
         text = '格式錯誤';
         invalid = true;
+      } else if (range) {
+        text = `→ ${fmt(range.value, 1)}` + (range.outOfRange ? '（超出）' : '');
+        if (range.outOfRange) {
+          input.title = `超出設定範圍 ${numLabel(item.range.srcMin)}～${numLabel(item.range.srcMax)}，已依公式換算`;
+        }
       } else if (item.type === 'violation' && !parsed.empty) {
         text = parsed.sign === 1 ? '→ ' + state.rules.violationClean : '→ ' + Math.round(itemScore(item, parsed, ctx));
       } else if (item.type === 'score' && parsed.sign === 1) {
@@ -586,6 +681,7 @@ function refreshComputed() {
       }
       hint.textContent = text;
       hint.classList.toggle('invalid', invalid);
+      hint.classList.toggle('out-of-range', !!range && range.outOfRange);
     }
   }
 
@@ -724,6 +820,9 @@ function renderStats() {
       note = `加分合計 ${fmt(v, 1)} 分`;
     } else {
       note = `比例 ${item.weight}%`;
+      if (isRangeItem(item)) {
+        note += `（換算 ${numLabel(item.range.dstMin)}–${numLabel(item.range.dstMax)}）`;
+      }
     }
     itemRows += `<tr>
       <td class="left">${esc(item.name)}</td>
@@ -813,6 +912,37 @@ function openSettings() {
   showModal('settingsModal');
 }
 
+function rangePreviewText(range) {
+  if (!range || !range.enabled) return '未啟用';
+  const { srcMin, srcMax, dstMin, dstMax } = range;
+  if (![srcMin, srcMax, dstMin, dstMax].every(Number.isFinite)) return '請填數字';
+  if (srcMax <= srcMin) return '範圍錯誤';
+  const span = srcMax - srcMin;
+  const points = [srcMin];
+  if (srcMin < 0 && srcMax > 0) points.push(0);
+  points.push(srcMax);
+  return points.map((raw) => {
+    const value = Math.max(0, dstMin + (raw - srcMin) * (dstMax - dstMin) / span);
+    const rawText = raw > 0 ? `+${numLabel(raw)}` : numLabel(raw);
+    return `${rawText}→${fmt(value, 1)}`;
+  }).join('／');
+}
+
+function rangeRow(grade, item) {
+  const range = item.range || defaultRange(false);
+  const disabled = range.enabled ? '' : ' disabled';
+  const attrs = `data-grade="${grade}" data-item-id="${esc(item.id)}"`;
+  return `<tr data-range-row data-grade="${grade}" data-item-id="${esc(item.id)}">
+    <td class="left">${esc(item.name)}</td>
+    <td class="center"><input type="checkbox" ${attrs} data-field="rangeEnabled"${range.enabled ? ' checked' : ''}></td>
+    <td><input type="number" step="0.1" ${attrs} data-field="rangeSrcMin" value="${numAttr(range.srcMin)}"${disabled}></td>
+    <td><input type="number" step="0.1" ${attrs} data-field="rangeSrcMax" value="${numAttr(range.srcMax)}"${disabled}></td>
+    <td><input type="number" step="0.1" ${attrs} data-field="rangeDstMin" value="${numAttr(range.dstMin)}"${disabled}></td>
+    <td><input type="number" step="0.1" ${attrs} data-field="rangeDstMax" value="${numAttr(range.dstMax)}"${disabled}></td>
+    <td class="range-preview muted" data-range-preview>${rangePreviewText(range)}</td>
+  </tr>`;
+}
+
 function schemeBlock(grade) {
   const items = draft.schemes[grade] || [];
   const sections = groupSections(items);
@@ -830,7 +960,7 @@ function schemeBlock(grade) {
       const typeCell = item.type === 'bonus'
         ? '<span class="tag bonus">加分（加總分）</span>'
         : `<select class="type-select" data-grade="${grade}" data-item-id="${esc(item.id)}" data-field="type">
-            <option value="score"${item.type === 'score' ? ' selected' : ''}>分數（0–100）</option>
+            <option value="score"${item.type === 'score' ? ' selected' : ''}>分數${isRangeItem(item) ? '（範圍換算）' : '（0–100）'}</option>
             <option value="violation"${item.type === 'violation' ? ' selected' : ''}>違規次數</option>
           </select>`;
       rows += `<tr>
@@ -844,6 +974,22 @@ function schemeBlock(grade) {
   const total = items.filter((it) => it.type !== 'bonus')
     .reduce((sum, it) => sum + (Number(it.weight) || 0), 0);
 
+  const scoreItems = items.filter((it) => it.type === 'score');
+  const rangeSection = scoreItems.length ? `
+    <div class="range-block">
+      <h5>分數範圍換算</h5>
+      <p class="muted" style="font-size:12px;margin:4px 0 8px">
+        勾選後，輸入的原始分數會先換算成該項分數，再乘上比例。低於 0 分以 0 分計；超出範圍會以橘色標示。
+      </p>
+      <table class="mini-table range-table">
+        <thead><tr>
+          <th class="left">欄位</th><th>啟用</th><th>原始最低</th><th>原始最高</th>
+          <th>換算最低</th><th>換算最高</th><th class="left">預覽</th>
+        </tr></thead>
+        <tbody>${scoreItems.map((item) => rangeRow(grade, item)).join('')}</tbody>
+      </table>
+    </div>` : '';
+
   return `<div class="scheme-block" data-grade="${grade}">
     <div class="scheme-head">
       <h4>${CN[grade]}年級</h4>
@@ -856,6 +1002,7 @@ function schemeBlock(grade) {
     <p class="muted" style="font-size:12px;margin:6px 0 0">
       比例不必剛好 100，系統會依合計比例換算；「違規次數」欄位可輸入 <b>-3</b> 或 <b>3</b> 代表違規 3 次。
     </p>
+    ${rangeSection}
   </div>`;
 }
 
@@ -898,8 +1045,10 @@ function renderSettings() {
       </div>`;
   } else if (settingsTab === 'g1') {
     body.innerHTML = schemeBlock(1);
-  } else {
-    body.innerHTML = schemeBlock(3) + schemeBlock(5);
+  } else if (settingsTab === 'g3') {
+    body.innerHTML = schemeBlock(3);
+  } else if (settingsTab === 'g5') {
+    body.innerHTML = schemeBlock(5);
   }
   updateWeightSums();
 }
@@ -917,7 +1066,28 @@ function updateWeightSums() {
   });
 }
 
-function saveSettings() {
+function syncRangeRow(row) {
+  if (!row) return;
+  const enabledEl = row.querySelector('[data-field="rangeEnabled"]');
+  const enabled = !!(enabledEl && enabledEl.checked);
+  row.querySelectorAll('input[data-field^="range"]').forEach((input) => {
+    if (input.dataset.field === 'rangeEnabled') return;
+    input.disabled = !enabled;
+  });
+  const read = (field) => parseFloat(row.querySelector(`[data-field="${field}"]`)?.value);
+  const range = {
+    enabled,
+    srcMin: read('rangeSrcMin'),
+    srcMax: read('rangeSrcMax'),
+    dstMin: read('rangeDstMin'),
+    dstMax: read('rangeDstMax')
+  };
+  const preview = row.querySelector('[data-range-preview]');
+  if (preview) preview.textContent = rangePreviewText(range);
+}
+
+/** 把目前設定頁面上的輸入值寫回 draft（切換頁籤或按儲存前都會呼叫）。 */
+function readSettingsFields() {
   // 讀取規則
   $$('#settingsBody [data-rule]').forEach((input) => {
     const key = input.dataset.rule;
@@ -938,8 +1108,45 @@ function saveSettings() {
       item.weight = Math.max(0, parseFloat(input.value) || 0);
     } else if (field === 'type') {
       item.type = input.value;
+    } else if (field === 'rangeEnabled') {
+      if (!item.range) item.range = defaultRange(false);
+      item.range.enabled = input.checked;
+    } else if (field && field.startsWith('range')) {
+      if (!item.range) item.range = defaultRange(false);
+      const key = field.slice(5);
+      const rangeKey = key.charAt(0).toLowerCase() + key.slice(1);
+      const value = parseFloat(input.value);
+      item.range[rangeKey] = Number.isFinite(value) ? value : null;
     }
   });
+}
+
+function saveSettings() {
+  readSettingsFields();
+
+  // 驗證範圍換算
+  for (const g of GRADES) {
+    for (const item of draft.schemes[g] || []) {
+      if (item.type !== 'score' || !item.range || !item.range.enabled) continue;
+      const r = item.range;
+      if (![r.srcMin, r.srcMax, r.dstMin, r.dstMax].every(Number.isFinite)) {
+        toast(`${CN[g]}年級「${item.name}」的換算範圍請填寫數字`);
+        return;
+      }
+      if (r.srcMax <= r.srcMin) {
+        toast(`${CN[g]}年級「${item.name}」的原始最高必須大於原始最低`);
+        return;
+      }
+      if (r.dstMax < r.dstMin) {
+        toast(`${CN[g]}年級「${item.name}」的換算最高不可小於換算最低`);
+        return;
+      }
+      if (r.dstMin < 0) {
+        toast(`${CN[g]}年級「${item.name}」的換算最低不可小於 0`);
+        return;
+      }
+    }
+  }
 
   // 驗證比例
   for (const g of GRADES) {
@@ -973,8 +1180,19 @@ function renderRulesDoc() {
     <div class="rule-block">
       <h3>一般分數欄</h3>
       <ul>
-        <li>直接輸入 <code>0</code>–<code>100</code> 的分數。</li>
-        <li>輸入 <code>+5</code> 代表加分表現，該欄以 100 分計算。</li>
+        <li>未啟用範圍換算時，直接輸入 <code>0</code>–<code>100</code> 的分數。</li>
+        <li>未啟用範圍換算時，輸入 <code>+5</code> 代表加分表現，該欄以 100 分計算。</li>
+        <li>啟用範圍換算時，依設定將原始分數換算成該項分數（可超過 100），再乘上比例。</li>
+      </ul>
+    </div>
+
+    <div class="rule-block">
+      <h3>分數範圍換算</h3>
+      <ul>
+        <li>在「設定 → 各年級」中勾選「啟用」後，輸入的原始分數會先換算成該項分數，再乘上比例。</li>
+        <li>例如原始 <code>-25</code>～<code>+3</code> 換算 <code>75</code>～<code>105</code>：
+          <code>-25 → 75</code>、<code>0 → 101.8</code>、<code>+3 → 105</code>。</li>
+        <li>低於 0 分以 0 分計；超出原始範圍會以橘色標示，但仍依同一條公式換算。</li>
       </ul>
     </div>
 
@@ -1074,13 +1292,29 @@ function exportClassCsv() {
   const rows = computeRows(cls.students, items);
   const byId = new Map(rows.map((r) => [r.student.id, r]));
 
-  const header = ['座號', '姓名', ...items.map((it) => it.name + (it.type === 'bonus' ? '（加分）' : '')), '總分', '等第'];
+  const header = ['座號', '姓名'];
+  for (const item of items) {
+    if (isRangeItem(item)) {
+      header.push(`${item.name}（原始）`, `${item.name}（換算）`);
+    } else {
+      header.push(item.name + (item.type === 'bonus' ? '（加分）' : ''));
+    }
+  }
+  header.push('總分', '等第');
   const lines = [header.map(csvCell).join(',')];
 
   cls.students.forEach((st, index) => {
     const row = byId.get(st.id);
     const cells = [st.seat || index + 1, st.name];
-    for (const item of items) cells.push(st.scores[item.id] ?? '');
+    for (const item of items) {
+      if (isRangeItem(item)) {
+        const raw = st.scores[item.id] ?? '';
+        const range = rangeInfo(item, parseRaw(raw));
+        cells.push(raw, range ? fmt(range.value, 2) : '');
+      } else {
+        cells.push(st.scores[item.id] ?? '');
+      }
+    }
     cells.push(row && row.hasData ? row.total.toFixed(2) : '');
     cells.push(row && row.hasData ? gradeLetter(row.total) : '');
     lines.push(cells.map(csvCell).join(','));
@@ -1268,12 +1502,24 @@ function wireEvents() {
   $('#settingsTabs').addEventListener('click', (e) => {
     const tab = e.target.closest('[data-tab]');
     if (!tab) return;
+    if (tab.dataset.tab === settingsTab) return;
+    readSettingsFields();
     settingsTab = tab.dataset.tab;
     renderSettings();
   });
 
   $('#settingsBody').addEventListener('input', (e) => {
     if (e.target.matches('input[data-field="weight"]')) updateWeightSums();
+    const row = e.target.closest('[data-range-row]');
+    if (row && e.target.matches('input[data-field^="range"]')) syncRangeRow(row);
+    readSettingsFields();
+  });
+
+  $('#settingsBody').addEventListener('change', (e) => {
+    if (e.target.matches('input[data-field="rangeEnabled"]')) {
+      syncRangeRow(e.target.closest('[data-range-row]'));
+      readSettingsFields();
+    }
   });
 
   $('#statScope').addEventListener('change', renderStats);
