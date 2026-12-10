@@ -279,6 +279,19 @@ td.seat { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nu
   box-shadow: 0 0 0 3px var(--primary-weak);
 }
 
+/* 多格選取（Shift＋點） */
+td.sel .score-input,
+td.sel .name-input {
+  background: #e0e7ff;
+  box-shadow: inset 0 0 0 2px #a5b4fc;
+}
+td.sel .score-input:focus,
+td.sel .name-input:focus {
+  background: #fff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-weak);
+}
+
 .section-head {
   background: var(--primary-weak) !important;
   color: #3730a3 !important;

@@ -547,6 +547,7 @@ function renderTable() {
   const sections = groupSections(items);
   const hasSections = sections.length > 1 || !!sections[0]?.name;
   const table = $('#gradeTable');
+  cellSel = null;
 
   let html = '<thead>';
   if (hasSections) {
@@ -1396,6 +1397,110 @@ function deleteStudent(sid) {
 }
 
 /* =========================================================
+   多格選取、複製與貼上
+   ========================================================= */
+let cellSel = null;        // 選取範圍：{ r1, c1, r2, c2 }（列、欄索引）
+let suppressSelect = false; // Shift 點選延伸範圍時，避免自動全選文字
+
+/** 目前表格的可編輯格線：每一列為 [姓名, 分數1, 分數2, …]。 */
+function cellGrid() {
+  return Array.from(document.querySelectorAll('#gradeTable tbody tr'))
+    .map((tr) => {
+      const name = tr.querySelector('.name-input');
+      const scores = Array.from(tr.querySelectorAll('.score-input'));
+      return name ? [name, ...scores] : scores;
+    })
+    .filter((row) => row.length);
+}
+
+function cellCoord(grid, element) {
+  for (let r = 0; r < grid.length; r++) {
+    const c = grid[r].indexOf(element);
+    if (c >= 0) return { r, c };
+  }
+  return null;
+}
+
+function selectionRect() {
+  return {
+    r1: Math.min(cellSel.r1, cellSel.r2),
+    r2: Math.max(cellSel.r1, cellSel.r2),
+    c1: Math.min(cellSel.c1, cellSel.c2),
+    c2: Math.max(cellSel.c1, cellSel.c2)
+  };
+}
+
+function isMultiSelection() {
+  if (!cellSel) return false;
+  const rect = selectionRect();
+  return rect.r1 !== rect.r2 || rect.c1 !== rect.c2;
+}
+
+function paintSelection() {
+  const grid = cellGrid();
+  const rect = cellSel ? selectionRect() : null;
+  grid.forEach((row, r) => {
+    row.forEach((element, c) => {
+      const on = !!rect && r >= rect.r1 && r <= rect.r2 && c >= rect.c1 && c <= rect.c2;
+      const cell = element.closest('td');
+      if (cell) cell.classList.toggle('sel', on);
+    });
+  });
+}
+
+function selectedText() {
+  const grid = cellGrid();
+  const rect = selectionRect();
+  const lines = [];
+  for (let r = rect.r1; r <= rect.r2; r++) {
+    const cells = [];
+    for (let c = rect.c1; c <= rect.c2; c++) {
+      cells.push(grid[r] && grid[r][c] ? grid[r][c].value : '');
+    }
+    lines.push(cells.join('\t'));
+  }
+  return lines.join('\n');
+}
+
+/** 寫入一格並觸發原本的 input 處理（更新 state、重算、存檔）。 */
+function writeCell(element, value) {
+  element.value = value;
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/** 從 start 開始，把 TSV 內容依「列 × 欄」分散填入；回傳寫入與忽略的格數。 */
+function pasteBlock(text, start) {
+  const grid = cellGrid();
+  const rows = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n+$/, '')
+    .split('\n')
+    .map((line) => line.split('\t'));
+  let wrote = 0;
+  let skipped = 0;
+  let last = { r: start.r, c: start.c };
+
+  rows.forEach((values, i) => {
+    values.forEach((value, j) => {
+      const r = start.r + i;
+      const c = start.c + j;
+      const element = grid[r] && grid[r][c];
+      if (!element) {
+        if (String(value).trim() !== '') skipped++;
+        return;
+      }
+      writeCell(element, String(value).trim());
+      wrote++;
+      last = { r, c };
+    });
+  });
+
+  cellSel = { r1: start.r, c1: start.c, r2: last.r, c2: last.c };
+  paintSelection();
+  return { wrote, skipped };
+}
+
+/* =========================================================
    事件綁定
    ========================================================= */
 function wireEvents() {
@@ -1432,8 +1537,67 @@ function wireEvents() {
     }
   });
 
+  // 多格選取：點一格後，Shift＋點另一格可選取矩形範圍
+  table.addEventListener('mousedown', (e) => {
+    const input = e.target.closest('.score-input, .name-input');
+    if (!input) return;
+    const grid = cellGrid();
+    const pos = cellCoord(grid, input);
+    if (!pos) return;
+
+    if (e.shiftKey && cellSel) {
+      e.preventDefault();
+      cellSel.r2 = pos.r;
+      cellSel.c2 = pos.c;
+      paintSelection();
+      suppressSelect = true;
+      input.focus({ preventScroll: true });
+      suppressSelect = false;
+      if (input.classList.contains('score-input')) {
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      return;
+    }
+
+    cellSel = { r1: pos.r, c1: pos.c, r2: pos.r, c2: pos.c };
+    paintSelection();
+  });
+
   table.addEventListener('focusin', (e) => {
-    if (e.target.classList.contains('score-input')) e.target.select();
+    if (e.target.classList.contains('score-input') && !suppressSelect) e.target.select();
+    if (!cellSel) return;
+    const pos = cellCoord(cellGrid(), e.target);
+    if (!pos) return;
+    const rect = selectionRect();
+    if (pos.r < rect.r1 || pos.r > rect.r2 || pos.c < rect.c1 || pos.c > rect.c2) {
+      cellSel = null;
+      paintSelection();
+    }
+  });
+
+  // 複製：多格選取時輸出 TSV（可直接貼回 Excel）
+  document.addEventListener('copy', (e) => {
+    if (!isMultiSelection()) return;
+    const active = document.activeElement;
+    if (!active || !active.closest || !active.closest('#gradeTable')) return;
+    if (!e.clipboardData) return;
+    e.clipboardData.setData('text/plain', selectedText());
+    e.preventDefault();
+  });
+
+  // 貼上：含 Tab 或換行的內容，從目前這一格開始分散填入
+  table.addEventListener('paste', (e) => {
+    const input = e.target.closest('.score-input, .name-input');
+    if (!input) return;
+    const data = e.clipboardData || window.clipboardData;
+    const text = data ? data.getData('text') : '';
+    if (!text || !/[\t\n]/.test(text)) return; // 單一值：交給瀏覽器原生貼上
+    e.preventDefault();
+    const start = cellCoord(cellGrid(), input) || { r: 0, c: 0 };
+    const { wrote, skipped } = pasteBlock(text, start);
+    if (wrote) {
+      toast(`已貼上 ${wrote} 格` + (skipped ? `（${skipped} 格超出表格，已忽略）` : ''));
+    }
   });
 
   table.addEventListener('keydown', (e) => {
@@ -1477,6 +1641,28 @@ function wireEvents() {
       const target = rowInputs[index + (e.key === 'ArrowRight' ? 1 : -1)];
       if (target) target.focus();
     }
+  });
+
+  // Delete／Backspace：一次清除多格選取範圍
+  table.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    if (!isMultiSelection()) return;
+    e.preventDefault();
+    const grid = cellGrid();
+    const rect = selectionRect();
+    let cleared = 0;
+    for (let r = rect.r1; r <= rect.r2; r++) {
+      for (let c = rect.c1; c <= rect.c2; c++) {
+        const element = grid[r] && grid[r][c];
+        if (element && element.value !== '') {
+          writeCell(element, '');
+          cleared++;
+        }
+      }
+    }
+    paintSelection();
+    if (cleared) toast(`已清除 ${cleared} 格`);
   });
 
   table.addEventListener('click', (e) => {
