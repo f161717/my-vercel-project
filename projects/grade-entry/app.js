@@ -1326,6 +1326,277 @@ function exportClassCsv() {
   toast(`已匯出 ${cls.name} 成績`);
 }
 
+/* ---------- Excel（.xlsx）匯出 ---------- */
+function xlsxEsc(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function xlsxCol(index) {
+  let n = index;
+  let name = '';
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    name = String.fromCharCode(65 + m) + name;
+    n = Math.floor((n - 1) / 26);
+  }
+  return name;
+}
+
+function crc32(bytes) {
+  if (!crc32.table) {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+      table[i] = c >>> 0;
+    }
+    crc32.table = table;
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = crc32.table[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+/** 把多個檔案打包成未壓縮的 ZIP（xlsx 就是一種 ZIP）。 */
+function zipStore(entries) {
+  const encoder = new TextEncoder();
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2)) & 0xFFFF;
+  const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+  const u16 = (n) => [n & 0xFF, (n >>> 8) & 0xFF];
+  const u32 = (n) => [n & 0xFF, (n >>> 8) & 0xFF, (n >>> 16) & 0xFF, (n >>> 24) & 0xFF];
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
+    const crc = crc32(data);
+    const local = new Uint8Array([
+      ...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0),
+      ...u16(dosTime), ...u16(dosDate),
+      ...u32(crc), ...u32(data.length), ...u32(data.length),
+      ...u16(nameBytes.length), ...u16(0)
+    ]);
+    chunks.push(local, nameBytes, data);
+    central.push({ nameBytes, crc, size: data.length, offset });
+    offset += local.length + nameBytes.length + data.length;
+  }
+
+  const centralStart = offset;
+  let centralSize = 0;
+  for (const e of central) {
+    const header = new Uint8Array([
+      ...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0),
+      ...u16(dosTime), ...u16(dosDate),
+      ...u32(e.crc), ...u32(e.size), ...u32(e.size),
+      ...u16(e.nameBytes.length), ...u16(0), ...u16(0),
+      ...u16(0), ...u16(0), ...u32(0),
+      ...u32(e.offset)
+    ]);
+    chunks.push(header, e.nameBytes);
+    centralSize += header.length + e.nameBytes.length;
+  }
+
+  chunks.push(new Uint8Array([
+    ...u32(0x06054b50), ...u16(0), ...u16(0),
+    ...u16(central.length), ...u16(central.length),
+    ...u32(centralSize), ...u32(centralStart), ...u16(0)
+  ]));
+
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.length;
+  }
+  return out;
+}
+
+function xlsxStyles() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>
+<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border/><border><bottom style="thin"><color rgb="FFCBD5E1"/></bottom></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="4">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center"/></xf>
+</cellXfs>
+</styleSheet>`;
+}
+
+function xlsxSheet(columns, rows) {
+  const lastCol = xlsxCol(columns.length);
+  const lastRow = rows.length + 1;
+  const cols = columns.map((col, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${col.width}" customWidth="1"/>`).join('');
+  const header = columns.map((col, i) =>
+    `<c r="${xlsxCol(i + 1)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${xlsxEsc(col.header)}</t></is></c>`).join('');
+
+  const body = rows.map((row, r) => {
+    const rowNum = r + 2;
+    const cells = row.map((value, i) => {
+      if (value === null || value === undefined || value === '') return '';
+      const ref = xlsxCol(i + 1) + rowNum;
+      const kind = columns[i].kind;
+      const style = kind === 'text' ? 0 : kind === 'num2' ? 2 : 3;
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return `<c r="${ref}" s="${style}"><v>${value}</v></c>`;
+      }
+      return `<c r="${ref}" t="inlineStr" s="${style}"><is><t xml:space="preserve">${xlsxEsc(value)}</t></is></c>`;
+    }).join('');
+    return `<row r="${rowNum}">${cells}</row>`;
+  }).join('');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<dimension ref="A1:${lastCol}${lastRow}"/>
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="16"/>
+<cols>${cols}</cols>
+<sheetData><row r="1">${header}</row>${body}</sheetData>
+</worksheet>`;
+}
+
+function xlsxPackage(sheets) {
+  const files = [];
+  const overrides = sheets.map((s, i) =>
+    `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+
+  files.push({
+    name: '[Content_Types].xml',
+    data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${overrides}
+</Types>`
+  });
+
+  files.push({
+    name: '_rels/.rels',
+    data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`
+  });
+
+  const sheetTags = sheets.map((s, i) =>
+    `<sheet name="${xlsxEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
+  files.push({
+    name: 'xl/workbook.xml',
+    data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<bookViews><workbookView activeTab="0"/></bookViews>
+<sheets>${sheetTags}</sheets>
+</workbook>`
+  });
+
+  const sheetRels = sheets.map((s, i) =>
+    `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('');
+  files.push({
+    name: 'xl/_rels/workbook.xml.rels',
+    data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+${sheetRels}
+<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`
+  });
+
+  files.push({ name: 'xl/styles.xml', data: xlsxStyles() });
+  sheets.forEach((s, i) => files.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: s.xml }));
+  return files;
+}
+
+function uniqueSheetName(name, used) {
+  const base = String(name || '工作表').replace(/[\\/?*[\]:]/g, '').slice(0, 31) || '工作表';
+  let candidate = base;
+  let n = 2;
+  while (used.has(candidate)) {
+    const suffix = `(${n})`;
+    candidate = base.slice(0, 31 - suffix.length) + suffix;
+    n++;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+/** 數字字串轉數字；非數字（含 +5 這種加分寫法）保留文字。 */
+function numberish(raw, allowPlus) {
+  const s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!s) return '';
+  const pattern = allowPlus ? /^[+-]?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/;
+  return pattern.test(s) ? Number(s) : s;
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+/** 匯出目前年級：每個班級一個工作表。 */
+function exportGradeXlsx() {
+  const grade = ui.grade;
+  const items = state.schemes[grade] || [];
+  const columns = [
+    { header: '座號', width: 6, kind: 'seat' },
+    { header: '姓名', width: 12, kind: 'text' }
+  ];
+  for (const item of items) {
+    if (isRangeItem(item)) {
+      columns.push({ header: `${item.name}（原始）`, width: 12, kind: 'num' });
+      columns.push({ header: `${item.name}（換算）`, width: 12, kind: 'num2' });
+    } else {
+      columns.push({ header: item.name + (item.type === 'bonus' ? '（加分）' : ''), width: 12, kind: 'num' });
+    }
+  }
+  columns.push({ header: '總分', width: 9, kind: 'num2' });
+  columns.push({ header: '等第', width: 6, kind: 'center' });
+
+  const used = new Set();
+  const sheets = classIdsForGrade(grade).map((classId) => {
+    const cls = state.classes[classId];
+    const rows = computeRows(cls.students, items);
+    const byId = new Map(rows.map((r) => [r.student.id, r]));
+    const data = cls.students.map((st, index) => {
+      const row = byId.get(st.id);
+      const cells = [st.seat || index + 1, st.name];
+      for (const item of items) {
+        const raw = st.scores[item.id] ?? '';
+        if (isRangeItem(item)) {
+          const range = rangeInfo(item, parseRaw(raw));
+          cells.push(numberish(raw, true), range ? round2(range.value) : '');
+        } else {
+          cells.push(numberish(raw, false));
+        }
+      }
+      cells.push(row && row.hasData ? round2(row.total) : '');
+      cells.push(row && row.hasData ? gradeLetter(row.total) : '');
+      return cells;
+    });
+    return { name: uniqueSheetName(cls.name, used), xml: xlsxSheet(columns, data) };
+  });
+
+  const bytes = zipStore(xlsxPackage(sheets));
+  download(`成績_${CN[grade]}年級_${today()}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  toast(`已匯出${CN[grade]}年級 ${sheets.length} 個班級的 Excel 檔`);
+}
+
 function exportBackup() {
   download(`成績系統備份_${today()}.json`, JSON.stringify(state, null, 2), 'application/json');
   toast('已下載備份檔');
@@ -1711,6 +1982,7 @@ function wireEvents() {
   $('#statScope').addEventListener('change', renderStats);
 
   $('#btnCsv').addEventListener('click', exportClassCsv);
+  $('#btnXlsx').addEventListener('click', exportGradeXlsx);
   $('#btnBackup').addEventListener('click', exportBackup);
   $('#btnRestore').addEventListener('click', () => $('#importFile').click());
   $('#btnPrint').addEventListener('click', printCurrent);
