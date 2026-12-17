@@ -475,6 +475,11 @@ let saveTimer = null;
 let lastSavedAt = null;
 
 function saveState() {
+  if (syncPending) {
+    // 避免用舊資料蓋掉另一分頁的變更：先合併再存
+    flushPendingSync();
+    return;
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     lastSavedAt = new Date();
@@ -486,6 +491,12 @@ function saveState() {
 }
 
 function scheduleSave() {
+  if (syncPending) {
+    // 他分頁有新資料還沒套用：先把自己正在改的格子記下來，等離開格子再合併寫入
+    rememberActiveEdit();
+    renderSaveStatus();
+    return;
+  }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveState, 300);
 }
@@ -493,12 +504,165 @@ function scheduleSave() {
 function renderSaveStatus() {
   const el = $('#saveStatus');
   if (!el) return;
+  if (syncPending) {
+    el.textContent = '另一分頁有新變更，離開這一格後自動同步';
+    return;
+  }
   if (!lastSavedAt) {
     el.textContent = '資料自動儲存在本機';
     return;
   }
   const p = (n) => String(n).padStart(2, '0');
   el.textContent = `已儲存 ${p(lastSavedAt.getHours())}:${p(lastSavedAt.getMinutes())}`;
+}
+
+/* =========================================================
+   多分頁：同步、警告、避免互相覆蓋
+   ========================================================= */
+const TAB_KEY_PREFIX = 'grade-entry-tab-';
+const TAB_TTL = 6000;      // 心跳超過 6 秒視為已關閉
+const TAB_BEAT = 2000;     // 每 2 秒心跳一次
+
+const myTabId = 'tab-' + Math.random().toString(36).slice(2, 10);
+const otherTabs = new Map();   // 其他分頁 id -> 最後心跳時間
+let syncPending = false;       // true = 他分頁有變更，等目前編輯中的格子離焦後再套用
+const pendingEdits = new Map(); // 延後同步期間自己改過的格子（key = sid|item / sid|__name）
+
+function isEditingCell() {
+  const a = document.activeElement;
+  return !!(a && a.closest && a.closest('#gradeTable') && a.matches('.score-input, .name-input'));
+}
+
+function rememberActiveEdit() {
+  const a = document.activeElement;
+  if (!a || !a.matches || !a.matches('.score-input, .name-input')) return;
+  const edit = {
+    sid: a.dataset.sid,
+    item: a.classList.contains('score-input') ? a.dataset.item : null,
+    isName: a.classList.contains('name-input'),
+    value: a.value
+  };
+  pendingEdits.set(edit.sid + '|' + (edit.isName ? '__name' : edit.item), edit);
+}
+
+function applyEditToState(target, edit) {
+  for (const classId in target.classes) {
+    const st = (target.classes[classId].students || []).find((s) => s.id === edit.sid);
+    if (!st) continue;
+    if (edit.isName) st.name = edit.value;
+    else st.scores[edit.item] = edit.value;
+    return true;
+  }
+  return false;
+}
+
+/** 把「最新存檔的資料」載回來，再把自己剛剛在這一頁改的格子套上去，然後存回去。 */
+let syncWatch = null;
+
+/** 保險機制：萬一 focusout 沒觸發，每 0.4 秒檢查一次是否已離開編輯中的格子。 */
+function ensureSyncWatch() {
+  if (syncWatch) return;
+  syncWatch = setInterval(() => {
+    if (!syncPending) {
+      clearInterval(syncWatch);
+      syncWatch = null;
+      return;
+    }
+    if (!isEditingCell()) flushPendingSync();
+  }, 400);
+}
+
+function flushPendingSync() {
+  if (!syncPending) return;
+  const edits = Array.from(pendingEdits.values());
+  pendingEdits.clear();
+  syncPending = false;
+  if (syncWatch) {
+    clearInterval(syncWatch);
+    syncWatch = null;
+  }
+  state = loadState();
+  for (const edit of edits) applyEditToState(state, edit);
+  saveState();
+  renderAll();
+  toast('已同步其他分頁的變更');
+}
+
+function reloadFromStorage() {
+  state = loadState();
+  renderAll();
+  toast('已同步其他分頁的變更');
+}
+
+function showTabWarning(visible) {
+  const el = $('#tabWarning');
+  if (el) el.hidden = !visible;
+}
+
+function pruneOtherTabs() {
+  const now = Date.now();
+  for (const [id, ts] of otherTabs) {
+    if (now - ts > TAB_TTL) otherTabs.delete(id);
+  }
+  showTabWarning(otherTabs.size > 0);
+}
+
+function tabHeartbeat() {
+  try {
+    localStorage.setItem(TAB_KEY_PREFIX + myTabId, String(Date.now()));
+  } catch (err) { /* 無法寫入時略過 */ }
+  pruneOtherTabs();
+}
+
+function removeMyTab() {
+  try { localStorage.removeItem(TAB_KEY_PREFIX + myTabId); } catch (err) { /* ignore */ }
+}
+
+function initTabPresence() {
+  try {
+    const now = Date.now();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(TAB_KEY_PREFIX)) continue;
+      const id = key.slice(TAB_KEY_PREFIX.length);
+      if (id === myTabId) continue;
+      const ts = Number(localStorage.getItem(key));
+      if (ts && now - ts <= TAB_TTL) otherTabs.set(id, ts);
+    }
+  } catch (err) { /* ignore */ }
+  tabHeartbeat();
+  setInterval(tabHeartbeat, TAB_BEAT);
+  window.addEventListener('pagehide', removeMyTab);
+}
+
+function onStorageEvent(e) {
+  if (e.key === STORAGE_KEY) {
+    // 另一個分頁儲存了成績資料
+    if (isEditingCell()) {
+      syncPending = true;
+      rememberActiveEdit();
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      ensureSyncWatch();
+      renderSaveStatus();
+      return;
+    }
+    if (syncPending) {
+      flushPendingSync();
+      return;
+    }
+    reloadFromStorage();
+    return;
+  }
+  if (e.key && e.key.startsWith(TAB_KEY_PREFIX)) {
+    const id = e.key.slice(TAB_KEY_PREFIX.length);
+    if (id === myTabId) return;
+    if (e.newValue === null) otherTabs.delete(id);
+    else otherTabs.set(id, Number(e.newValue) || Date.now());
+    pruneOtherTabs();
+  }
 }
 
 let toastTimer = null;
@@ -2008,10 +2172,34 @@ function wireEvents() {
     if (open.length) hideModal(open[open.length - 1].id);
   });
 
+  // 離開正在編輯的格子後，若他分頁有新變更，就立即合併同步
+  table.addEventListener('focusout', () => {
+    if (!syncPending) return;
+    setTimeout(() => {
+      if (!syncPending) return;
+      if (isEditingCell()) {
+        rememberActiveEdit();
+        return;
+      }
+      flushPendingSync();
+    }, 0);
+  });
+
+  // 另一個分頁儲存資料（或開關分頁心跳）時觸發
+  window.addEventListener('storage', onStorageEvent);
+
   window.addEventListener('beforeunload', () => {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
+    }
+    if (syncPending) {
+      // 關閉前先把最新的他分頁資料載回來，再套上自己改的格子，避免覆蓋
+      const edits = Array.from(pendingEdits.values());
+      pendingEdits.clear();
+      syncPending = false;
+      state = loadState();
+      for (const edit of edits) applyEditToState(state, edit);
     }
     saveState();
   });
@@ -2027,6 +2215,7 @@ function init() {
   renderAll();
   wireEvents();
   renderSaveStatus();
+  initTabPresence();
 }
 
 init();
